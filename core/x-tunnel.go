@@ -1338,31 +1338,41 @@ func parseSOCKS5UDPResp(packet []byte) (*net.UDPAddr, []byte, error) {
 const typeHTTPS = 65
 
 func prepareECH() error {
-	for {
-		log.Printf("[客户端] DNS查询 ECH: %s -> %s", dnsServer, echDomain)
+	return prepareECHWithLimit(0)
+}
+
+// maxAttempts 为 0 时用于启动阶段，保持持续重试；ECH 刷新使用有限次数，
+// 避免单条代理连接因 DNS HTTPS RR 长期异常而无限等待。
+func prepareECHWithLimit(maxAttempts int) error {
+	var lastErr error
+	for attempt := 1; maxAttempts == 0 || attempt <= maxAttempts; attempt++ {
+		log.Printf("[客户端] DNS查询 ECH: %s -> %s (attempt=%d)", dnsServer, echDomain, attempt)
 		echBase64, err := queryHTTPSRecord(echDomain, dnsServer)
-		if err != nil {
-			log.Printf("[客户端] DNS 查询失败: %v，重试...", err)
-			time.Sleep(2 * time.Second)
-			continue
+		if err == nil && echBase64 == "" {
+			err = errors.New("未找到 ECH 参数")
 		}
-		if echBase64 == "" {
-			log.Printf("[客户端] 未找到 ECH 参数，重试...")
-			time.Sleep(2 * time.Second)
-			continue
+		var raw []byte
+		if err == nil {
+			raw, err = base64.StdEncoding.DecodeString(echBase64)
 		}
-		raw, err := base64.StdEncoding.DecodeString(echBase64)
-		if err != nil {
-			log.Printf("[客户端] ECH Base64 解码失败: %v，重试...", err)
-			time.Sleep(2 * time.Second)
-			continue
+		if err == nil && len(raw) == 0 {
+			err = errors.New("ECHConfigList 为空")
 		}
-		echListMu.Lock()
-		echList = raw
-		echListMu.Unlock()
-		log.Printf("[客户端] ECHConfigList 长度: %d 字节", len(raw))
-		return nil
+		if err == nil {
+			echListMu.Lock()
+			echList = raw
+			echListMu.Unlock()
+			log.Printf("[客户端] ECHConfigList 长度: %d 字节", len(raw))
+			return nil
+		}
+		lastErr = err
+		log.Printf("[客户端] ECH 查询/解析失败: %v", err)
+		if maxAttempts > 0 && attempt >= maxAttempts {
+			break
+		}
+		time.Sleep(2 * time.Second)
 	}
+	return fmt.Errorf("获取 ECH 配置失败（尝试 %d 次）: %w", maxAttempts, lastErr)
 }
 
 func refreshECH() error {
@@ -1373,7 +1383,7 @@ func refreshECH() error {
 	refreshMu.Lock()
 	defer refreshMu.Unlock()
 	log.Printf("[客户端] 刷新 ECH 配置...")
-	return prepareECH()
+	return prepareECHWithLimit(3)
 }
 
 func getECHList() ([]byte, error) {
@@ -2474,22 +2484,36 @@ func shortID(id string) string {
 }
 
 func proxyConnStream(c net.Conn, stream *smux.Stream) {
-	done := make(chan struct{}, 2)
+	done := make(chan int, 2)
+	var upErr, downErr error
 	go func() {
-		_, _ = io.Copy(stream, c)
-		done <- struct{}{}
+		_, upErr = io.Copy(stream, c)
+		done <- 1
 	}()
 	go func() {
-		_, _ = io.Copy(c, stream)
-		done <- struct{}{}
+		_, downErr = io.Copy(c, stream)
+		done <- 2
 	}()
-	<-done
 
-	// 立即关闭双方，强制中断另一方向的 io.Copy
+	// 正常 EOF 时只关闭对应方向的写半边，允许另一方向继续返回数据。
+	for completed := 0; completed < 2; completed++ {
+		direction := <-done
+		if direction == 1 {
+			_ = stream.CloseWrite()
+			if upErr != nil {
+				_ = stream.Close()
+				_ = c.Close()
+			}
+		} else {
+			_ = c.CloseWrite()
+			if downErr != nil {
+				_ = stream.Close()
+				_ = c.Close()
+			}
+		}
+	}
 	_ = stream.Close()
 	_ = c.Close()
-
-	<-done // 等待另一方向退出
 }
 
 func clientSourceAddr(c net.Conn) string {
