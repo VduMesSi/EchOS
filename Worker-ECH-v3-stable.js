@@ -310,6 +310,9 @@ async function handleSession(webSocket, token, env, rules) {
     const data = event.data;
     if (typeof data !== 'string' && !(data instanceof ArrayBuffer)) {
       debugLog(debug, '[ECH] REJECT unsupported WebSocket frame type');
+      try {
+        if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:BAD_FRAME');
+      } catch {}
       cleanup();
       return;
     }
@@ -338,7 +341,9 @@ async function handleSession(webSocket, token, env, rules) {
         if (typeof data !== 'string' || !data.startsWith(AUTH_PREFIX)) {
           throw fail('AUTH_REQUIRED', 'Authentication required');
         }
-        const supplied = data.slice(AUTH_PREFIX.length);
+        // TOKEN 配置和客户端认证值统一按首尾空白规范化。
+        // TOKEN 环境变量在入口处已 trim；此处对客户端值执行相同规则。
+        const supplied = data.slice(AUTH_PREFIX.length).trim();
         const [expected, actual] = await Promise.all([sha256(token), sha256(supplied)]);
         if (!constantTimeEqual(expected, actual)) {
           throw fail('UNAUTHORIZED', 'Unauthorized');
