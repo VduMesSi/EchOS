@@ -1,0 +1,32 @@
+name: Worker ECH v3 checks
+
+on:
+  pull_request:
+    paths:
+      - 'Worker-ECH-v3-stable.js'
+      - 'core/simple_ws.go'
+      - 'tests/worker-protocol-contract.mjs'
+      - '.github/workflows/worker-v3-checks.yml'
+  push:
+    branches:
+      - 'stable/v3-stable'
+    paths:
+      - 'Worker-ECH-v3-stable.js'
+      - 'core/simple_ws.go'
+      - 'tests/worker-protocol-contract.mjs'
+      - '.github/workflows/worker-v3-checks.yml'
+
+jobs:
+  syntax-and-protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker JavaScript syntax
+        run: |
+          cp Worker-ECH-v3-stable.js Worker-ECH-v3-stable.mjs
+          node --check Worker-ECH-v3-stable.mjs
+      - name: Check Go client/server protocol contract
+        run: node tests/worker-protocol-contract.mjs
