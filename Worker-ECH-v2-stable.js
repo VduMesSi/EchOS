@@ -107,7 +107,7 @@ export default {
 async function handleSession(webSocket, token, env, rules) {
   const debug = typeof env.DEBUG === 'string' && ['1', 'true'].includes(env.DEBUG.trim().toLowerCase());
   let authenticated = false;
-  let authTimer = setTimeout(() => safeCloseWebSocket(webSocket), AUTH_TIMEOUT_MS);
+  const authTimer = setTimeout(() => safeCloseWebSocket(webSocket), AUTH_TIMEOUT_MS);
   let remoteSocket, remoteWriter, remoteReader;
   let isClosed = false;
   let connectStarted = false;
@@ -168,7 +168,7 @@ async function handleSession(webSocket, token, env, rules) {
       }
     } catch (err) {
       if (err?.code === 'WS_DRAIN_TIMEOUT') {
-        debugLog(debug, `[ECH] WS SEND BUFFER TIMEOUT ${curTarget} up=${upBytes} down=${downBytes} err=${err.message}`);
+        debugLog(debug, `[ECH] WS SEND BUFFER TIMEOUT ${curTarget} up=${upBytes} down=${downBytes} code=${err.code}`);
       } else if (err?.code === 'WS_DRAIN_CLOSED') {
         debugLog(debug, `[ECH] WS CLOSED DURING SEND ${curTarget} up=${upBytes} down=${downBytes}`);
       } else {
@@ -178,7 +178,7 @@ async function handleSession(webSocket, token, env, rules) {
     }
 
     if (!isClosed) {
-      if (!isClosed && remoteReader) {
+      if (remoteReader) {
         debugLog(debug, `[ECH] REMOTE EOF ${curTarget} up=${upBytes} down=${downBytes}`);
       }
       try { webSocket.send('CLOSE'); } catch {}
@@ -298,7 +298,8 @@ async function handleSession(webSocket, token, env, rules) {
         const suppliedHash = await crypto.subtle.digest('SHA-256', encoder.encode(supplied));
         const expected = new Uint8Array(expectedHash);
         const actual = new Uint8Array(suppliedHash);
-        let diff = expected.length ^ actual.length;
+        if (expected.length !== actual.length) throw new Error('Unauthorized');
+        let diff = 0;
         for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
         if (diff !== 0) throw new Error('Unauthorized');
         authenticated = true;
