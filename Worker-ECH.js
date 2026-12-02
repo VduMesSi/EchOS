@@ -1,5 +1,9 @@
 const WS_READY_STATE_OPEN = 1;
 const WS_READY_STATE_CLOSING = 2;
+const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
+const WS_DRAIN_TIMEOUT_MS = 30000;
+const TCP_CONNECT_TIMEOUT_MS = 10000;
+const TCP_WRITE_TIMEOUT_MS = 10000;
 const CF_FALLBACK_IPS = ['ProxyIP.CMLiussss.net'];// cm维护
 
 // 环境变量 TOKEN 必须配置为非空值；不提供匿名代理。
@@ -63,13 +67,25 @@ async function handleSession(webSocket) {
   let upBytes = 0;   // 客户端 → 目标（已写入远端 socket 的字节）
   let downBytes = 0; // 目标 → 客户端（已从远端读出的字节）
 
+  const waitForWebSocketDrain = async () => {
+    const deadline = Date.now() + WS_DRAIN_TIMEOUT_MS;
+    while (!isClosed && webSocket.readyState === WS_READY_STATE_OPEN &&
+           webSocket.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+      if (Date.now() >= deadline) throw new Error('WebSocket send buffer drain timeout');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    if (isClosed || webSocket.readyState !== WS_READY_STATE_OPEN) {
+      throw new Error('WebSocket is not open');
+    }
+  };
+
   const cleanup = () => {
     if (isClosed) return;
     isClosed = true;
     
     try { remoteWriter?.releaseLock(); } catch {}
     try { remoteReader?.releaseLock(); } catch {}
-    try { remoteSocket?.close(); } catch {}
+    try { Promise.resolve(remoteSocket?.close()).catch(() => {}); } catch {}
     
     remoteWriter = remoteReader = remoteSocket = null;
     safeCloseWebSocket(webSocket);
@@ -83,6 +99,7 @@ async function handleSession(webSocket) {
         if (done) break;
         if (webSocket.readyState !== WS_READY_STATE_OPEN) break;
         if (value?.byteLength > 0) {
+          await waitForWebSocketDrain();
           downBytes += value.byteLength;
           webSocket.send(value);
         }
@@ -154,7 +171,7 @@ async function handleSession(webSocket) {
           port
         });
 
-        if (remoteSocket.opened) await remoteSocket.opened;
+        if (remoteSocket.opened) await withTimeout(remoteSocket.opened, TCP_CONNECT_TIMEOUT_MS, 'TCP connect timeout');
 
         remoteWriter = remoteSocket.writable.getWriter();
         remoteReader = remoteSocket.readable.getReader();
@@ -162,7 +179,7 @@ async function handleSession(webSocket) {
 
         // 发送首帧数据
         if (firstFrameData) {
-          await remoteWriter.write(encoder.encode(firstFrameData));
+          await withTimeout(remoteWriter.write(encoder.encode(firstFrameData)), TCP_WRITE_TIMEOUT_MS, 'TCP first-frame write timeout');
         }
 
         webSocket.send('CONNECTED');
@@ -203,14 +220,14 @@ async function handleSession(webSocket) {
           if (!remoteWriter) throw new Error('DATA received before CONNECTED');
           const payload = encoder.encode(data.substring(5));
           upBytes += payload.byteLength;
-          await remoteWriter.write(payload);
+          await withTimeout(remoteWriter.write(payload), TCP_WRITE_TIMEOUT_MS, 'TCP write timeout');
         } else if (data === 'CLOSE') {
           cleanup();
         }
       } else if (data instanceof ArrayBuffer) {
         if (!remoteWriter) throw new Error('Binary data received before CONNECTED');
         upBytes += data.byteLength;
-        await remoteWriter.write(new Uint8Array(data));
+        await withTimeout(remoteWriter.write(new Uint8Array(data)), TCP_WRITE_TIMEOUT_MS, 'TCP write timeout');
       }
     }).catch((err) => {
       console.log(`[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\\n')[0] || ''}`);
@@ -232,4 +249,13 @@ function safeCloseWebSocket(ws) {
       ws.close(1000, 'Server closed');
     }
   } catch {}
+}
+
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
