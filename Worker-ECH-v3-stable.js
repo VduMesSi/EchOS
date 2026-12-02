@@ -316,6 +316,9 @@ async function handleSession(webSocket, token, env, rules) {
     const messageBytes = encodedData ? encodedData.byteLength : data.byteLength;
     if (encodedData && messageBytes > MAX_CONTROL_FRAME_CHARS) {
       debugLog(debug, '[ECH] REJECT oversized control frame');
+      try {
+        if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:FRAME_TOO_LARGE');
+      } catch {}
       cleanup();
       return;
     }
