@@ -148,6 +148,17 @@ async function handleSession(webSocket, token, env, rules) {
   let upBytes = 0;   // 客户端 → 目标（已写入远端 socket 的字节）
   let downBytes = 0; // 目标 → 客户端（已从远端读出的字节）
 
+  const reportSessionError = (err) => {
+    debugLog(debug, `[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err}`);
+    try {
+      if (webSocket.readyState === WS_READY_STATE_OPEN) {
+        const code = PUBLIC_ERROR_CODES.has(err?.code) ? err.code : 'TUNNEL_ERROR';
+        webSocket.send('ERROR:' + code);
+      }
+    } catch {}
+    cleanup();
+  };
+
   const cleanup = () => {
     if (isClosed) return;
     isClosed = true;
@@ -309,28 +320,18 @@ async function handleSession(webSocket, token, env, rules) {
   webSocket.addEventListener('message', (event) => {
     const data = event.data;
     if (typeof data !== 'string' && !(data instanceof ArrayBuffer)) {
-      debugLog(debug, '[ECH] REJECT unsupported WebSocket frame type');
-      try {
-        if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:BAD_FRAME');
-      } catch {}
-      cleanup();
+      reportSessionError(fail('BAD_FRAME', 'Unsupported WebSocket frame type'));
       return;
     }
     const encodedData = typeof data === 'string' ? encoder.encode(data) : null;
     const messageBytes = encodedData ? encodedData.byteLength : data.byteLength;
     if (encodedData && messageBytes > MAX_CONTROL_FRAME_BYTES) {
-      debugLog(debug, '[ECH] REJECT oversized control frame');
-      try {
-        if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:FRAME_TOO_LARGE');
-      } catch {}
-      cleanup();
+      reportSessionError(fail('FRAME_TOO_LARGE', 'Control frame exceeds the byte limit'));
       return;
     }
     pendingMessageBytes += messageBytes;
     if (pendingMessageBytes > MAX_PENDING_WS_BYTES) {
-      debugLog(debug, `[ECH] WS INPUT BACKLOG ${curTarget} pending=${pendingMessageBytes}`);
-      try { if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:BACKLOG'); } catch {}
-      cleanup();
+      reportSessionError(fail('BACKLOG', 'WebSocket input backlog exceeded'));
       return;
     }
     messageQueue = messageQueue.then(async () => {
@@ -384,16 +385,7 @@ async function handleSession(webSocket, token, env, rules) {
       } finally {
         pendingMessageBytes = Math.max(0, pendingMessageBytes - messageBytes);
       }
-    }).catch((err) => {
-      debugLog(debug, `[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\n')[0] || ''}`);
-      try {
-        if (webSocket.readyState === WS_READY_STATE_OPEN) {
-          const code = PUBLIC_ERROR_CODES.has(err?.code) ? err.code : 'TUNNEL_ERROR';
-          webSocket.send('ERROR:' + code);
-        }
-      } catch {}
-      cleanup();
-    });
+    }).catch(reportSessionError);
   });
 
   webSocket.addEventListener('close', () => { clearTimeout(authTimer); cleanup(); });
