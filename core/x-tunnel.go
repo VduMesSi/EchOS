@@ -2852,7 +2852,9 @@ func (p *ECHPool) dialWebSocketWithECH(addr string, retries int, ip string, clie
 			ReadBufferSize:   cfg.ReadBuf,
 			WriteBufferSize:  cfg.ReadBuf,
 		}
-		if token != "" {
+		// Simple Worker protocol authenticates with its first application frame;
+		// avoid sending the token in Sec-WebSocket-Protocol where it is echoed.
+		if token != "" && (clientID != "" || channelID > 0) {
 			dialer.Subprotocols = []string{token}
 		}
 		// 自定义 dialer：WebSocket 控制连接必须绕过 TUN。
