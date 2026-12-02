@@ -18,6 +18,11 @@ for (const marker of [
   "const targetField = data.slice(CONNECT_PREFIX.length)",
   "const target = sep === -1 ? targetField : targetField.slice(0, sep)",
   "targetField.indexOf('|', sep + 1) !== -1",
+  "const reportSessionError = (err) =>",
+  "reportSessionError(fail('FRAME_TOO_LARGE'",
+  "reportSessionError(fail('BAD_FRAME'",
+  "reportSessionError(fail('BACKLOG'",
+  "}).catch(reportSessionError)",
 ]) {
   assert.ok(worker.includes(marker), `Worker protocol marker missing: ${marker}`);
 }
