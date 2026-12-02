@@ -119,7 +119,7 @@ async function handleSession(webSocket) {
   };
 
   const parseAddress = (addr) => {
-    if (typeof addr !== 'string' || !addr || /[\\s|]/.test(addr)) {
+    if (typeof addr !== 'string' || !addr || /[\s|]/.test(addr)) {
       throw new Error('Invalid target address');
     }
 
@@ -230,7 +230,7 @@ async function handleSession(webSocket) {
         await withTimeout(remoteWriter.write(new Uint8Array(data)), TCP_WRITE_TIMEOUT_MS, 'TCP write timeout');
       }
     }).catch((err) => {
-      console.log(`[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\\n')[0] || ''}`);
+      console.log(`[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\n')[0] || ''}`);
       try {
         if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:' + (err?.message || 'Tunnel error'));
       } catch {}
