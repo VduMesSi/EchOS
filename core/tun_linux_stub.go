@@ -34,7 +34,6 @@ var tunSelfPrefixes atomic.Pointer[[]netip.Prefix]
 
 func SeedTunSelfPrefixes() {}
 
-func tunSelfTarget(net.IP, bool) bool { return false }
 
 func setUnicastIF(uintptr, int, bool) error { return nil }
 
