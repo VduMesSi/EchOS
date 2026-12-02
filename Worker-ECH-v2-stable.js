@@ -265,8 +265,7 @@ async function handleSession(webSocket, token, env, rules) {
         safeCloseRemoteSocket(remoteSocket);
         remoteWriter = remoteReader = remoteSocket = null;
 
-        // 首帧写入超时后不重试 ProxyIP：写操作可能仍未完成，避免重复发送首帧。
-        // 连接建立阶段的超时仍可按 Cloudflare 错误策略尝试 fallback。
+        // 仅连接建立阶段的明确失败才尝试 ProxyIP fallback。
         if (!isConnectFailure(err) || i === attempts.length - 1) {
           throw err;
         }
