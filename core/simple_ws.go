@@ -351,7 +351,7 @@ func (p *ECHPool) wsPoolKick() {
 				// 让紧随其后的 Kick 看到的缺口是真实的。
 				defer p.wsPoolInflight.Add(-1)
 				ip := p.pickIP()
-				ws, err := p.dialWebSocketWithECH(p.wsServerAddr, 1, ip, "", 0)
+				ws, err := p.dialWebSocketWithECH(p.wsServerAddr, 1, ip, "", 0, false)
 				if err != nil {
 					// 冷却该边缘，但**不中止其他在飞的补货**：
 					// 一条边缘坏不代表另一条也坏（原实现 return 掉整轮）。
