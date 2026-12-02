@@ -1,0 +1,27 @@
+services:
+  echos:
+    image: echos:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      platforms:
+        - linux/amd64
+    container_name: echos
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      WORKER_URL: ${WORKER_URL}
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      SOCKS_USER: ${SOCKS_USER}
+      SOCKS_PASSWORD: ${SOCKS_PASSWORD}
+      HTTP_USER: ${HTTP_USER}
+      HTTP_PASSWORD: ${HTTP_PASSWORD}
+    command:
+      - "-l"
+      - "socks5://${SOCKS_USER}:${SOCKS_PASSWORD}@0.0.0.0:30000,http://${HTTP_USER}:${HTTP_PASSWORD}@0.0.0.0:30001"
+      - "-f"
+      - "${WORKER_URL}"
+      - "-token"
+      - "${WORKER_TOKEN}"
+      - "-n"
+      - "3"
