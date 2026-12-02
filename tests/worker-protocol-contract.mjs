@@ -13,6 +13,8 @@ for (const marker of [
   'data instanceof ArrayBuffer',
   "webSocket.send('CLOSE')",
   "'UNAUTHORIZED'",
+  "data.slice(AUTH_PREFIX.length).trim()",
+  "webSocket.send('ERROR:BAD_FRAME')",
 ]) {
   assert.ok(worker.includes(marker), `Worker protocol marker missing: ${marker}`);
 }
