@@ -241,7 +241,7 @@ async function handleSession(webSocket) {
         pendingMessageBytes = Math.max(0, pendingMessageBytes - messageBytes);
       }
     }).catch((err) => {
-      console.log(`[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\\n')[0] || ''}`);
+      console.log(`[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\n')[0] || ''}`);
       try {
         if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:' + (err?.message || 'Tunnel error'));
       } catch {}
