@@ -357,14 +357,20 @@ async function handleSession(webSocket, token, env, rules) {
       if (typeof data === 'string') {
         if (data.startsWith(CONNECT_PREFIX)) {
           if (connectStarted) throw fail('BAD_FRAME', 'Duplicate CONNECT is not allowed');
-          const sep = data.indexOf('|', CONNECT_PREFIX.length);
-          if (sep < 0 || sep !== data.length - 1) {
-            throw fail('BAD_CONNECT_FRAME', 'CONNECT frame must contain only an ASCII target and trailing separator');
+          const targetField = data.slice(CONNECT_PREFIX.length);
+          const sep = targetField.indexOf('|');
+          // Accept both CONNECT:<target> and the legacy
+          // CONNECT:<target>| form. If a separator is present, it must occur
+          // exactly once at the end; no trailing text or extra fields allowed.
+          if (sep !== -1 && (sep !== targetField.length - 1 || targetField.indexOf('|', sep + 1) !== -1)) {
+            throw fail('BAD_CONNECT_FRAME', 'CONNECT frame contains an invalid target separator');
           }
+          const target = sep === -1 ? targetField : targetField.slice(0, sep);
+          if (!target) throw fail('BAD_CONNECT_FRAME', 'CONNECT target is empty');
           connectStarted = true;
           // CONNECT is control metadata only. All tunnel payload bytes must use
           // subsequent WebSocket binary frames, never UTF-8 text encoding.
-          await connectToRemote(data.slice(CONNECT_PREFIX.length, sep));
+          await connectToRemote(target);
         } else if (data === 'CLOSE') {
           cleanup();
         } else {
