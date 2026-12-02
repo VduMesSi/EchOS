@@ -227,7 +227,7 @@ async function handleSession(webSocket) {
           const sep = data.indexOf('|', 8);
           if (sep < 0) throw new Error('Malformed CONNECT frame');
           connectStarted = true;
-          const firstFrameOffset = encoder.encode(data.substring(0, sep + 1)).byteLength;
+          const firstFrameOffset = encodedData.indexOf(124, 8) + 1;
           await connectToRemote(data.substring(8, sep), encodedData.subarray(firstFrameOffset));
         } else if (data.startsWith('DATA:')) {
           if (!remoteWriter) throw new Error('DATA received before CONNECTED');
