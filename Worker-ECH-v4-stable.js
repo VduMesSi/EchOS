@@ -332,10 +332,6 @@ async function handleSession(webSocket, token, env, allowedPorts) {
     return { host, port };
   };
 
-  const isConnectFailure = (err) => err?.code === 'CONNECT_TIMEOUT' || err?.code === 'CONNECT_FAILED';
-
-
-
   const connectToRemote = async (targetAddr) => {
     curTarget = targetAddr;
     debugLog(debug, `[ECH] CONNECT ${targetAddr}`);
