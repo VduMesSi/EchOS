@@ -2505,7 +2505,11 @@ func proxyConnStream(c net.Conn, stream *smux.Stream) {
 				_ = c.Close()
 			}
 		} else {
-			_ = c.CloseWrite()
+			if cw, ok := c.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			} else {
+				_ = c.Close()
+			}
 			if downErr != nil {
 				_ = stream.Close()
 				_ = c.Close()
