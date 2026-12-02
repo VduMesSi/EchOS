@@ -14,7 +14,7 @@ for (const marker of [
   "webSocket.send('CLOSE')",
   "'UNAUTHORIZED'",
   "data.slice(AUTH_PREFIX.length).trim()",
-  "webSocket.send('ERROR:BAD_FRAME')",
+  "reportSessionError(fail('BAD_FRAME', 'Unsupported WebSocket frame type'))",
   "const targetField = data.slice(CONNECT_PREFIX.length)",
   "const target = sep === -1 ? targetField : targetField.slice(0, sep)",
   "targetField.indexOf('|', sep + 1) !== -1",
