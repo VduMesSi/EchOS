@@ -400,7 +400,7 @@ func dialSimpleWSTimeout(target string, timeout time.Duration) (net.Conn, error)
 	var lastErr error
 	for i := 0; i < attempts; i++ {
 		ip := echPool.pickIP()
-		ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, ip, "", 0)
+		ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, ip, "", 0, false)
 		if err != nil {
 			echPool.markEdgeFail(ip)
 			lastErr = err
@@ -428,6 +428,20 @@ func dialSimpleWSTimeout(target string, timeout time.Duration) (net.Conn, error)
 // 传输层失败统一包 errEdgeUnreachable 返回；服务端明确应答原样返回。
 func simpleWSHandshake(ws *websocket.Conn, target string, timeout time.Duration) (net.Conn, error) {
 	start := time.Now()
+	// Worker protocol v2: authenticate in the first application frame; never send
+	// the secret as a WebSocket subprotocol (which servers echo in response headers).
+	_ = ws.SetWriteDeadline(time.Now().Add(timeout))
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("AUTH:"+token)); err != nil {
+		return nil, fmt.Errorf("发送 AUTH 失败: %w", err)
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(timeout))
+	mt, data, err := ws.ReadMessage()
+	if err != nil {
+		return nil, fmt.Errorf("等待 AUTHENTICATED 失败: %w", err)
+	}
+	if mt != websocket.TextMessage || string(data) != "AUTHENTICATED" {
+		return nil, fmt.Errorf("服务端认证失败: %s", string(data))
+	}
 	// 首帧留空：那个字段在服务端会过 TextEncoder，塞二进制进去必然被改写。
 	// 真正的数据等 CONNECTED 之后用二进制帧发。
 	_ = ws.SetWriteDeadline(time.Now().Add(timeout))
@@ -473,7 +487,7 @@ func probeSimpleProtocol() bool {
 	if echPool == nil {
 		return false
 	}
-	ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, echPool.pickIP(), "", 0)
+	ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, echPool.pickIP(), "", 0, false)
 	if err != nil {
 		return false
 	}
