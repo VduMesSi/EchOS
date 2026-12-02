@@ -35,6 +35,8 @@ export default {
       }
 
       const [client, server] = Object.values(new WebSocketPair());
+      // 保持二进制帧以 ArrayBuffer 交付，兼容客户端现有处理逻辑。
+      server.binaryType = 'arraybuffer';
       server.accept();
       
       handleSession(server).catch(() => safeCloseWebSocket(server));
