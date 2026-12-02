@@ -85,10 +85,22 @@ async function handleSession(webSocket) {
 
   const waitForWebSocketDrain = async () => {
     const deadline = Date.now() + WS_BUFFER_DRAIN_TIMEOUT_MS;
+    let delayMs = 10;
     while (webSocket.bufferedAmount > WS_BUFFER_HIGH_WATER) {
-      if (isClosed || webSocket.readyState !== WS_READY_STATE_OPEN) throw new Error('WebSocket closed while waiting for buffer drain');
-      if (Date.now() >= deadline) throw new Error('WebSocket send buffer drain timeout');
-      await new Promise(resolve => setTimeout(resolve, 25));
+      if (isClosed || webSocket.readyState !== WS_READY_STATE_OPEN) {
+        const error = new Error('WebSocket closed while waiting for buffer drain');
+        error.code = 'WS_DRAIN_CLOSED';
+        throw error;
+      }
+      if (Date.now() >= deadline) {
+        const error = new Error('WebSocket send buffer drain timeout');
+        error.code = 'WS_DRAIN_TIMEOUT';
+        throw error;
+      }
+      // Workers WebSocket has no documented drain event; use adaptive polling
+      // to reduce timer churn under heavy backlog and react quickly near drain.
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      delayMs = Math.min(delayMs + 10, 50);
     }
   };
 
@@ -106,8 +118,14 @@ async function handleSession(webSocket) {
         }
       }
     } catch (err) {
-      // 远端读取异常（对端 RST / 网络中断）：此前被静默吞掉，tail 看不到死因
-      console.log(`[ECH] REMOTE READ FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err}`);
+      if (err?.code === 'WS_DRAIN_TIMEOUT') {
+        console.log(`[ECH] WS SEND BUFFER TIMEOUT ${curTarget} up=${upBytes} down=${downBytes} err=${err.message}`);
+      } else if (err?.code === 'WS_DRAIN_CLOSED') {
+        console.log(`[ECH] WS CLOSED DURING SEND ${curTarget} up=${upBytes} down=${downBytes}`);
+      } else {
+        // 远端读取异常（对端 RST / 网络中断）
+        console.log(`[ECH] REMOTE READ FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err}`);
+      }
     }
 
     if (!isClosed) {
