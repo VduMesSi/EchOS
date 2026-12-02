@@ -96,7 +96,7 @@ func probeOnce(serverAddr, ip string) bool {
 	if echPool == nil {
 		return false
 	}
-	ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, ip, "", 0)
+	ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, ip, "", 0, false)
 	if err != nil {
 		return false
 	}
@@ -226,7 +226,7 @@ func edgeThroughputKBps(ip string) (int, bool, string) {
 	// 1. 经该边缘建 WebSocket：dialWebSocketWithECH 的 ip 参数把出口钉在
 	//    这条边缘上（TUN 下 NetDialContext 走物理网卡绑定逃逸，不会绕回
 	//    隧道测出错误路径——旧探针吃过这个亏，这里沿用同一条出站路径）。
-	ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, ip, "", 0)
+	ws, err := echPool.dialWebSocketWithECH(echPool.wsServerAddr, 1, ip, "", 0, false)
 	if err != nil {
 		return fail("WS 拨号失败: " + shortErr(err))
 	}
