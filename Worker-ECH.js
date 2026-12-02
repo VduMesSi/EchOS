@@ -72,7 +72,9 @@ async function handleSession(webSocket) {
   const cleanup = () => {
     if (isClosed) return;
     isClosed = true;
-    
+
+    // Web Streams write() 没有取消接口。超时后关闭 socket 以终止底层 I/O；
+    // 若 writer 仍有 pending write，releaseLock() 可能失败，后续由 socket close 收尾。
     try { remoteWriter?.releaseLock(); } catch {}
     try { remoteReader?.releaseLock(); } catch {}
     safeCloseRemoteSocket(remoteSocket);
@@ -170,7 +172,7 @@ async function handleSession(webSocket) {
           port
         });
 
-        if (remoteSocket.opened) await withTimeout(remoteSocket.opened, CONNECT_TIMEOUT_MS, 'Remote connect timeout');
+        if (remoteSocket.opened) await withTimeout(remoteSocket.opened, CONNECT_TIMEOUT_MS, 'Remote connect timeout', 'CONNECT_TIMEOUT');
 
         remoteWriter = remoteSocket.writable.getWriter();
         remoteReader = remoteSocket.readable.getReader();
@@ -178,7 +180,7 @@ async function handleSession(webSocket) {
 
         // 发送首帧数据
         if (firstFrameData) {
-          await withTimeout(remoteWriter.write(firstFrameData), WRITE_TIMEOUT_MS, 'Initial remote write timeout');
+          await withTimeout(remoteWriter.write(firstFrameData), WRITE_TIMEOUT_MS, 'Initial remote write timeout', 'INITIAL_WRITE_TIMEOUT');
         }
 
         webSocket.send('CONNECTED');
@@ -193,8 +195,9 @@ async function handleSession(webSocket) {
         safeCloseRemoteSocket(remoteSocket);
         remoteWriter = remoteReader = remoteSocket = null;
 
-        // 如果不是 CF 错误或已是最后尝试，抛出错误
-        if (!isCFError(err) || i === attempts.length - 1) {
+        // 首帧写入超时后不重试 ProxyIP：写操作可能仍未完成，避免重复发送首帧。
+        // 连接建立阶段的超时仍可按 Cloudflare 错误策略尝试 fallback。
+        if (err?.code === 'INITIAL_WRITE_TIMEOUT' || !isCFError(err) || i === attempts.length - 1) {
           throw err;
         }
       }
@@ -230,7 +233,7 @@ async function handleSession(webSocket) {
           if (!remoteWriter) throw new Error('DATA received before CONNECTED');
           const payload = encodedData.subarray(5);
           upBytes += payload.byteLength;
-          await withTimeout(remoteWriter.write(payload), WRITE_TIMEOUT_MS, 'Remote write timeout');
+          await withTimeout(remoteWriter.write(payload), WRITE_TIMEOUT_MS, 'Remote write timeout', 'REMOTE_WRITE_TIMEOUT');
         } else if (data === 'CLOSE') {
           cleanup();
         }
@@ -255,9 +258,18 @@ async function handleSession(webSocket) {
   webSocket.addEventListener('error', cleanup);
 }
 
-function withTimeout(promise, timeoutMs, message) {
+function withTimeout(promise, timeoutMs, message, code) {
   let timer;
-  return Promise.race([Promise.resolve(promise), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), timeoutMs); })]).finally(() => clearTimeout(timer));
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(message);
+        if (code) error.code = code;
+        reject(error);
+      }, timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 function safeCloseRemoteSocket(socket) {
