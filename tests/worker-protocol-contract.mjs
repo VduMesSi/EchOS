@@ -10,7 +10,7 @@ for (const marker of [
   "webSocket.send('AUTHENTICATED')",
   "const CONNECT_PREFIX = 'CONNECT:'",
   "webSocket.send('CONNECTED')",
-  "data instanceof ArrayBuffer",
+  'data instanceof ArrayBuffer',
   "webSocket.send('CLOSE')",
   "'UNAUTHORIZED'",
 ]) {
@@ -19,7 +19,7 @@ for (const marker of [
 
 // Client must implement the same AUTH -> CONNECT -> binary tunnel sequence.
 for (const marker of [
-  '`AUTH:`+token',
+  '"AUTH:"+token',
   '"AUTHENTICATED"',
   '"CONNECT:"+target+"|"',
   'websocket.BinaryMessage',
