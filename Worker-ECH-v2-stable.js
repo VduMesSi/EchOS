@@ -18,6 +18,14 @@ const encoder = new TextEncoder();
 import { connect } from 'cloudflare:sockets';
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+function normalizeIPv6(host) {
+  try {
+    const normalized = new URL(`http://[${host}]/`).hostname;
+    return normalized.slice(1, -1).toLowerCase();
+  } catch {
+    throw new Error('Invalid IPv6 address');
+  }
+}
 let targetRulesCache = { source: undefined, rules: [] };
 function parseTargetRules(source) {
   if (typeof source !== 'string' || !source.trim()) return [];
@@ -32,6 +40,7 @@ function parseTargetRules(source) {
       if (rest && !rest.startsWith(':')) throw new Error('Invalid whitelist rule');
       portText = rest ? rest.slice(1) : null;
       if (!host.includes(':') || !/^[0-9a-f:.]+$/.test(host)) throw new Error('Invalid IPv6 whitelist rule');
+      host = normalizeIPv6(host);
     } else {
       const parts = s.split(':');
       if (parts.length > 2) throw new Error('IPv6 rules must use brackets');
@@ -176,7 +185,7 @@ async function handleSession(webSocket, token, env, rules) {
 
   const parseAddress = (addr) => {
     const invalid = () => Object.assign(new Error('Invalid target address'), { code: 'INVALID_TARGET' });
-    if (typeof addr !== 'string' || !addr || addr.length > 300 || !/^[\\x21-\\x7e]+$/.test(addr)) throw invalid();
+    if (typeof addr !== 'string' || !addr || addr.length > 300 || !/^[\x21-\x7e]+$/.test(addr)) throw invalid();
     const value = addr.toLowerCase();
     let host, portText;
     if (value.startsWith('[')) {
@@ -185,10 +194,11 @@ async function handleSession(webSocket, token, env, rules) {
       host = value.slice(1, end);
       portText = value.slice(end + 2);
       if (!host.includes(':') || !/^[0-9a-f:.]+$/.test(host)) throw invalid();
+      try { host = normalizeIPv6(host); } catch { throw invalid(); }
     } else {
       const sep = value.lastIndexOf(':');
       if (sep <= 0 || value.indexOf(':') !== sep) throw invalid();
-      host = value.slice(0, sep).replace(/\\.$/, '');
+      host = value.slice(0, sep).replace(/\.$/, '');
       portText = value.slice(sep + 1);
       if (!host || host.length > 253 || !host.split('.').every(label => HOST_LABEL.test(label))) throw invalid();
     }
