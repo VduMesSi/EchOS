@@ -15,6 +15,9 @@ for (const marker of [
   "'UNAUTHORIZED'",
   "data.slice(AUTH_PREFIX.length).trim()",
   "webSocket.send('ERROR:BAD_FRAME')",
+  "const targetField = data.slice(CONNECT_PREFIX.length)",
+  "const target = sep === -1 ? targetField : targetField.slice(0, sep)",
+  "targetField.indexOf('|', sep + 1) !== -1",
 ]) {
   assert.ok(worker.includes(marker), `Worker protocol marker missing: ${marker}`);
 }
