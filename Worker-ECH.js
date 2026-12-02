@@ -72,7 +72,9 @@ async function handleSession(webSocket) {
   const cleanup = () => {
     if (isClosed) return;
     isClosed = true;
-    
+
+    // Web Streams write() 没有取消接口。超时后关闭 socket 以终止底层 I/O；
+    // 若 writer 仍有 pending write，releaseLock() 可能失败，后续由 socket close 收尾。
     try { remoteWriter?.releaseLock(); } catch {}
     try { remoteReader?.releaseLock(); } catch {}
     safeCloseRemoteSocket(remoteSocket);
@@ -83,10 +85,22 @@ async function handleSession(webSocket) {
 
   const waitForWebSocketDrain = async () => {
     const deadline = Date.now() + WS_BUFFER_DRAIN_TIMEOUT_MS;
+    let delayMs = 10;
     while (webSocket.bufferedAmount > WS_BUFFER_HIGH_WATER) {
-      if (isClosed || webSocket.readyState !== WS_READY_STATE_OPEN) throw new Error('WebSocket closed while waiting for buffer drain');
-      if (Date.now() >= deadline) throw new Error('WebSocket send buffer drain timeout');
-      await new Promise(resolve => setTimeout(resolve, 25));
+      if (isClosed || webSocket.readyState !== WS_READY_STATE_OPEN) {
+        const error = new Error('WebSocket closed while waiting for buffer drain');
+        error.code = 'WS_DRAIN_CLOSED';
+        throw error;
+      }
+      if (Date.now() >= deadline) {
+        const error = new Error('WebSocket send buffer drain timeout');
+        error.code = 'WS_DRAIN_TIMEOUT';
+        throw error;
+      }
+      // Workers WebSocket has no documented drain event; use adaptive polling
+      // to reduce timer churn under heavy backlog and react quickly near drain.
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      delayMs = Math.min(delayMs + 10, 50);
     }
   };
 
@@ -104,8 +118,14 @@ async function handleSession(webSocket) {
         }
       }
     } catch (err) {
-      // 远端读取异常（对端 RST / 网络中断）：此前被静默吞掉，tail 看不到死因
-      console.log(`[ECH] REMOTE READ FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err}`);
+      if (err?.code === 'WS_DRAIN_TIMEOUT') {
+        console.log(`[ECH] WS SEND BUFFER TIMEOUT ${curTarget} up=${upBytes} down=${downBytes} err=${err.message}`);
+      } else if (err?.code === 'WS_DRAIN_CLOSED') {
+        console.log(`[ECH] WS CLOSED DURING SEND ${curTarget} up=${upBytes} down=${downBytes}`);
+      } else {
+        // 远端读取异常（对端 RST / 网络中断）
+        console.log(`[ECH] REMOTE READ FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err}`);
+      }
     }
 
     if (!isClosed) {
@@ -159,7 +179,7 @@ async function handleSession(webSocket) {
 
   const connectToRemote = async (targetAddr, firstFrameData) => {
     curTarget = targetAddr;
-    console.log(`[ECH] CONNECT ${targetAddr} first=${firstFrameData ? firstFrameData.length : 0}B`);
+    console.log(`[ECH] CONNECT ${targetAddr} first=${firstFrameData ? firstFrameData.byteLength : 0}B`);
     const { host, port } = parseAddress(targetAddr);
     const attempts = [null, ...CF_FALLBACK_IPS];
 
@@ -170,7 +190,7 @@ async function handleSession(webSocket) {
           port
         });
 
-        if (remoteSocket.opened) await withTimeout(remoteSocket.opened, CONNECT_TIMEOUT_MS, 'Remote connect timeout');
+        if (remoteSocket.opened) await withTimeout(remoteSocket.opened, CONNECT_TIMEOUT_MS, 'Remote connect timeout', 'CONNECT_TIMEOUT');
 
         remoteWriter = remoteSocket.writable.getWriter();
         remoteReader = remoteSocket.readable.getReader();
@@ -178,7 +198,7 @@ async function handleSession(webSocket) {
 
         // 发送首帧数据
         if (firstFrameData) {
-          await withTimeout(remoteWriter.write(encoder.encode(firstFrameData)), WRITE_TIMEOUT_MS, 'Initial remote write timeout');
+          await withTimeout(remoteWriter.write(firstFrameData), WRITE_TIMEOUT_MS, 'Initial remote write timeout', 'INITIAL_WRITE_TIMEOUT');
         }
 
         webSocket.send('CONNECTED');
@@ -193,8 +213,9 @@ async function handleSession(webSocket) {
         safeCloseRemoteSocket(remoteSocket);
         remoteWriter = remoteReader = remoteSocket = null;
 
-        // 如果不是 CF 错误或已是最后尝试，抛出错误
-        if (!isCFError(err) || i === attempts.length - 1) {
+        // 首帧写入超时后不重试 ProxyIP：写操作可能仍未完成，避免重复发送首帧。
+        // 连接建立阶段的超时仍可按 Cloudflare 错误策略尝试 fallback。
+        if (err?.code === 'INITIAL_WRITE_TIMEOUT' || (!isCFError(err) && err?.code !== 'CONNECT_TIMEOUT') || i === attempts.length - 1) {
           throw err;
         }
       }
@@ -205,7 +226,8 @@ async function handleSession(webSocket) {
   // 用 Promise 队列串行执行，避免 CONNECT/DATA/CLOSE 并发修改 socket 状态。
   webSocket.addEventListener('message', (event) => {
     const data = event.data;
-    const messageBytes = typeof data === 'string' ? encoder.encode(data).byteLength : data instanceof ArrayBuffer ? data.byteLength : 0;
+    const encodedData = typeof data === 'string' ? encoder.encode(data) : null;
+    const messageBytes = encodedData ? encodedData.byteLength : data instanceof ArrayBuffer ? data.byteLength : 0;
     pendingMessageBytes += messageBytes;
     if (pendingMessageBytes > MAX_PENDING_WS_BYTES) {
       console.log(`[ECH] WS INPUT BACKLOG ${curTarget} pending=${pendingMessageBytes}`);
@@ -223,12 +245,13 @@ async function handleSession(webSocket) {
           const sep = data.indexOf('|', 8);
           if (sep < 0) throw new Error('Malformed CONNECT frame');
           connectStarted = true;
-          await connectToRemote(data.substring(8, sep), data.substring(sep + 1));
+          const firstFrameOffset = encodedData.indexOf(124, 8) + 1;
+          await connectToRemote(data.substring(8, sep), encodedData.subarray(firstFrameOffset));
         } else if (data.startsWith('DATA:')) {
           if (!remoteWriter) throw new Error('DATA received before CONNECTED');
-          const payload = encoder.encode(data.substring(5));
+          const payload = encodedData.subarray(5);
           upBytes += payload.byteLength;
-          await withTimeout(remoteWriter.write(payload), WRITE_TIMEOUT_MS, 'Remote write timeout');
+          await withTimeout(remoteWriter.write(payload), WRITE_TIMEOUT_MS, 'Remote write timeout', 'REMOTE_WRITE_TIMEOUT');
         } else if (data === 'CLOSE') {
           cleanup();
         }
@@ -253,9 +276,18 @@ async function handleSession(webSocket) {
   webSocket.addEventListener('error', cleanup);
 }
 
-function withTimeout(promise, timeoutMs, message) {
+function withTimeout(promise, timeoutMs, message, code) {
   let timer;
-  return Promise.race([Promise.resolve(promise), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), timeoutMs); })]).finally(() => clearTimeout(timer));
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error(message);
+        if (code) error.code = code;
+        reject(error);
+      }, timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 function safeCloseRemoteSocket(socket) {
