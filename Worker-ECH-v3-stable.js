@@ -315,74 +315,77 @@ async function handleSession(webSocket, token, env, rules) {
     }
   };
 
-  // WebSocket message 事件可能在前一个 async handler 尚未完成时再次触发。
-  // 用 Promise 队列串行执行，避免 CONNECT/DATA/CLOSE 并发修改 socket 状态。
+  // 所有消息（包括帧类型、长度和积压错误）都进入同一队列。
+  // 不能在 message 事件同步分支直接 cleanup()，否则会与队列中尚未完成的
+  // remoteWriter.write() 并发释放 writer/socket。
   webSocket.addEventListener('message', (event) => {
     const data = event.data;
-    if (typeof data !== 'string' && !(data instanceof ArrayBuffer)) {
-      reportSessionError(fail('BAD_FRAME', 'Unsupported WebSocket frame type'));
-      return;
-    }
-    const encodedData = typeof data === 'string' ? encoder.encode(data) : null;
-    const messageBytes = encodedData ? encodedData.byteLength : data.byteLength;
-    if (encodedData && messageBytes > MAX_CONTROL_FRAME_BYTES) {
-      reportSessionError(fail('FRAME_TOO_LARGE', 'Control frame exceeds the byte limit'));
-      return;
-    }
+    const supportedFrame = typeof data === 'string' || data instanceof ArrayBuffer;
+    const messageBytes = typeof data === 'string'
+      ? encoder.encode(data).byteLength
+      : data instanceof ArrayBuffer ? data.byteLength : 0;
     pendingMessageBytes += messageBytes;
-    if (pendingMessageBytes > MAX_PENDING_WS_BYTES) {
-      reportSessionError(fail('BACKLOG', 'WebSocket input backlog exceeded'));
-      return;
-    }
+    const backlogExceeded = pendingMessageBytes > MAX_PENDING_WS_BYTES;
+
     messageQueue = messageQueue.then(async () => {
       try {
         if (isClosed) return;
-
-      if (!authenticated) {
-        if (typeof data !== 'string' || !data.startsWith(AUTH_PREFIX)) {
-          throw fail('AUTH_REQUIRED', 'Authentication required');
+        if (!supportedFrame) {
+          throw fail('BAD_FRAME', 'Unsupported WebSocket frame type');
         }
-        // TOKEN 配置和客户端认证值统一按首尾空白规范化。
-        // TOKEN 环境变量在入口处已 trim；此处对客户端值执行相同规则。
-        const supplied = data.slice(AUTH_PREFIX.length).trim();
-        const [expected, actual] = await Promise.all([sha256(token), sha256(supplied)]);
-        if (!constantTimeEqual(expected, actual)) {
-          throw fail('UNAUTHORIZED', 'Unauthorized');
+        if (typeof data === 'string' && messageBytes > MAX_CONTROL_FRAME_BYTES) {
+          throw fail('FRAME_TOO_LARGE', 'Control frame exceeds the byte limit');
         }
-        authenticated = true;
-        clearTimeout(authTimer);
-        webSocket.send('AUTHENTICATED');
-        return;
-      }
+        if (backlogExceeded) {
+          throw fail('BACKLOG', 'WebSocket input backlog exceeded');
+        }
 
-      if (typeof data === 'string') {
-        if (data.startsWith(CONNECT_PREFIX)) {
-          if (connectStarted) throw fail('BAD_FRAME', 'Duplicate CONNECT is not allowed');
-          const targetField = data.slice(CONNECT_PREFIX.length);
-          const sep = targetField.indexOf('|');
-          // Accept both CONNECT:<target> and the legacy
-          // CONNECT:<target>| form. If a separator is present, it must occur
-          // exactly once at the end; no trailing text or extra fields allowed.
-          if (sep !== -1 && (sep !== targetField.length - 1 || targetField.indexOf('|', sep + 1) !== -1)) {
-            throw fail('BAD_CONNECT_FRAME', 'CONNECT frame contains an invalid target separator');
+        if (!authenticated) {
+          if (typeof data !== 'string' || !data.startsWith(AUTH_PREFIX)) {
+            throw fail('AUTH_REQUIRED', 'Authentication required');
           }
-          const target = sep === -1 ? targetField : targetField.slice(0, sep);
-          if (!target) throw fail('BAD_CONNECT_FRAME', 'CONNECT target is empty');
-          connectStarted = true;
-          // CONNECT is control metadata only. All tunnel payload bytes must use
-          // subsequent WebSocket binary frames, never UTF-8 text encoding.
-          await connectToRemote(target);
-        } else if (data === 'CLOSE') {
-          cleanup();
-        } else {
-          throw fail('BAD_FRAME', 'Unknown control frame');
+          // TOKEN 配置和客户端认证值统一按首尾空白规范化。
+          // TOKEN 环境变量在入口处已 trim；此处对客户端值执行相同规则。
+          const supplied = data.slice(AUTH_PREFIX.length).trim();
+          const [expected, actual] = await Promise.all([sha256(token), sha256(supplied)]);
+          if (!constantTimeEqual(expected, actual)) {
+            throw fail('UNAUTHORIZED', 'Unauthorized');
+          }
+          authenticated = true;
+          clearTimeout(authTimer);
+          webSocket.send('AUTHENTICATED');
+          return;
         }
-      } else if (data instanceof ArrayBuffer) {
-        if (!remoteWriter) throw fail('BAD_FRAME', 'Binary data received before CONNECTED');
-        upBytes += data.byteLength;
-        await withTimeout(remoteWriter.write(new Uint8Array(data)), WRITE_TIMEOUT_MS, 'Remote write timeout', 'REMOTE_WRITE_TIMEOUT');
-      }
+
+        if (typeof data === 'string') {
+          if (data.startsWith(CONNECT_PREFIX)) {
+            if (connectStarted) throw fail('BAD_FRAME', 'Duplicate CONNECT is not allowed');
+            const targetField = data.slice(CONNECT_PREFIX.length);
+            const sep = targetField.indexOf('|');
+            // Accept both CONNECT:<target> and the legacy
+            // CONNECT:<target>| form. If a separator is present, it must occur
+            // exactly once at the end; no trailing text or extra fields allowed.
+            if (sep !== -1 && (sep !== targetField.length - 1 || targetField.indexOf('|', sep + 1) !== -1)) {
+              throw fail('BAD_CONNECT_FRAME', 'CONNECT frame contains an invalid target separator');
+            }
+            const target = sep === -1 ? targetField : targetField.slice(0, sep);
+            if (!target) throw fail('BAD_CONNECT_FRAME', 'CONNECT target is empty');
+            connectStarted = true;
+            // CONNECT is control metadata only. All tunnel payload bytes must use
+            // subsequent WebSocket binary frames, never UTF-8 text encoding.
+            await connectToRemote(target);
+          } else if (data === 'CLOSE') {
+            cleanup();
+          } else {
+            throw fail('BAD_FRAME', 'Unknown control frame');
+          }
+        } else {
+          if (!remoteWriter) throw fail('BAD_FRAME', 'Binary data received before CONNECTED');
+          upBytes += data.byteLength;
+          await withTimeout(remoteWriter.write(new Uint8Array(data)), WRITE_TIMEOUT_MS, 'Remote write timeout', 'REMOTE_WRITE_TIMEOUT');
+        }
       } finally {
+        // 包括 BACKLOG 超限帧在内，所有入队帧都会在 finally 中回退计数。
         pendingMessageBytes = Math.max(0, pendingMessageBytes - messageBytes);
       }
     }).catch(reportSessionError);
