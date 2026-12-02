@@ -215,9 +215,9 @@ async function handleSession(webSocket, token, env, rules) {
 
 
 
-  const connectToRemote = async (targetAddr, firstFrameData) => {
+  const connectToRemote = async (targetAddr) => {
     curTarget = targetAddr;
-    debugLog(debug, `[ECH] CONNECT ${targetAddr} first=${firstFrameData ? firstFrameData.byteLength : 0}B`);
+    debugLog(debug, `[ECH] CONNECT ${targetAddr}`);
     const { host, port } = parseAddress(targetAddr);
     if (!isAllowedTarget(rules, host, port)) {
       const error = new Error('Target is not allowed by ALLOWED_TARGETS');
@@ -252,11 +252,6 @@ async function handleSession(webSocket, token, env, rules) {
         remoteWriter = remoteSocket.writable.getWriter();
         remoteReader = remoteSocket.readable.getReader();
         debugLog(debug, `[ECH] CONNECTED ${targetAddr} attempt=${i + 1}/${attempts.length}${attempts[i] ? ' (via ProxyIP)' : ''}`);
-
-        // 发送首帧数据
-        if (firstFrameData) {
-          await withTimeout(remoteWriter.write(firstFrameData), WRITE_TIMEOUT_MS, 'Initial remote write timeout', 'INITIAL_WRITE_TIMEOUT');
-        }
 
         webSocket.send('CONNECTED');
         pumpRemoteToWebSocket();
@@ -317,10 +312,15 @@ async function handleSession(webSocket, token, env, rules) {
         if (data.startsWith('CONNECT:')) {
           if (connectStarted) throw new Error('Duplicate CONNECT is not allowed');
           const sep = data.indexOf('|', 8);
-          if (sep < 0) throw new Error('Malformed CONNECT frame');
+          if (sep < 0 || sep !== data.length - 1) {
+            const error = new Error('CONNECT frame must contain only an ASCII target and trailing separator');
+            error.code = 'BAD_CONNECT_FRAME';
+            throw error;
+          }
           connectStarted = true;
-          const firstFrameOffset = encodedData.indexOf(124, 8) + 1;
-          await connectToRemote(data.substring(8, sep), encodedData.subarray(firstFrameOffset));
+          // CONNECT is control metadata only. All tunnel payload bytes must use
+          // subsequent WebSocket binary frames, never UTF-8 text encoding.
+          await connectToRemote(data.slice(8, sep));
         } else if (data === 'CLOSE') {
           cleanup();
         } else {
