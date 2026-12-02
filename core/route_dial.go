@@ -210,15 +210,15 @@ func relayOutbound(c net.Conn, ob *outbound) (up, down int64, upErr, downErr err
 		if direction == 1 {
 			if cw, ok := ob.rw.(interface{ CloseWrite() error }); ok {
 				_ = cw.CloseWrite()
-			} else {
-				_ = ob.rw.Close()
 			}
 			if upErr != nil {
 				_ = ob.rw.Close()
 				_ = c.Close()
 			}
 		} else {
-			_ = c.CloseWrite()
+			if cw, ok := c.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
 			if downErr != nil {
 				_ = ob.rw.Close()
 				_ = c.Close()
