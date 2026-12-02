@@ -2,8 +2,7 @@ const WS_READY_STATE_OPEN = 1;
 const WS_READY_STATE_CLOSING = 2;
 const CF_FALLBACK_IPS = ['ProxyIP.CMLiussss.net'];// cm维护
 
-// 代码写死的兜底 token：环境变量 TOKEN 优先，未设置时用此值。
-// 留空 = 要求 App 也必须留空才能连；App 填了任意非空值会被拒绝（401）。
+// 环境变量 TOKEN 必须配置为非空值；不提供匿名代理。
 const DEFAULT_TOKEN = '';
 
 // 复用 TextEncoder，避免重复创建
@@ -14,7 +13,10 @@ import { connect } from 'cloudflare:sockets';
 export default {
   async fetch(request, env, ctx) {
     try {
-      const token = env.TOKEN || DEFAULT_TOKEN; // 环境变量优先，代码写死兜底
+      const token = typeof env.TOKEN === 'string' ? env.TOKEN : DEFAULT_TOKEN;
+      if (!token || !token.trim()) {
+        return new Response('Worker TOKEN is not configured', { status: 503 });
+      }
       const upgradeHeader = request.headers.get('Upgrade');
       
       if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
@@ -23,8 +25,7 @@ export default {
           : new Response('Expected WebSocket', { status: 426 });
       }
 
-      // 无论 token 是否为空都校验：App 填的必须与服务端生效值完全一致，
-      // 不一致（包括服务端为空而 App 填了值）一律 401 拒绝。
+      // 客户端提交的 Token 必须与服务端非空 Token 完全一致。
       if ((request.headers.get('Sec-WebSocket-Protocol') || '') !== token) {
         return new Response('Unauthorized', { status: 401 });
       }
@@ -55,6 +56,8 @@ export default {
 async function handleSession(webSocket) {
   let remoteSocket, remoteWriter, remoteReader;
   let isClosed = false;
+  let connectStarted = false;
+  let messageQueue = Promise.resolve();
   // ===== 诊断计数（2026-11-22 排查 ZCode 中流断连）：tail 时定位死因用 =====
   let curTarget = '';
   let upBytes = 0;   // 客户端 → 目标（已写入远端 socket 的字节）
@@ -99,18 +102,36 @@ async function handleSession(webSocket) {
   };
 
   const parseAddress = (addr) => {
-    if (addr[0] === '[') {
-      const end = addr.indexOf(']');
-      return {
-        host: addr.substring(1, end),
-        port: parseInt(addr.substring(end + 2), 10)
-      };
+    if (typeof addr !== 'string' || !addr || /[\\s|]/.test(addr)) {
+      throw new Error('Invalid target address');
     }
-    const sep = addr.lastIndexOf(':');
-    return {
-      host: addr.substring(0, sep),
-      port: parseInt(addr.substring(sep + 1), 10)
-    };
+
+    let host, portText;
+    if (addr.startsWith('[')) {
+      const end = addr.indexOf(']');
+      if (end <= 1 || addr[end + 1] !== ':' || addr.indexOf(']', end + 1) !== -1) {
+        throw new Error('Invalid IPv6 target address');
+      }
+      host = addr.slice(1, end);
+      portText = addr.slice(end + 2);
+      if (!host.includes(':')) throw new Error('Invalid bracketed IP address');
+    } else {
+      const sep = addr.lastIndexOf(':');
+      if (sep <= 0 || addr.indexOf(':') !== sep) {
+        throw new Error('Target must be host:port or [IPv6]:port');
+      }
+      host = addr.slice(0, sep);
+      portText = addr.slice(sep + 1);
+    }
+
+    if (!host || !/^[0-9]{1,5}$/.test(portText)) {
+      throw new Error('Invalid target host or port');
+    }
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Target port must be between 1 and 65535');
+    }
+    return { host, port };
   };
 
   const isCFError = (err) => {
@@ -164,40 +185,40 @@ async function handleSession(webSocket) {
     }
   };
 
-  webSocket.addEventListener('message', async (event) => {
-    if (isClosed) return;
-
-    try {
+  // WebSocket message 事件可能在前一个 async handler 尚未完成时再次触发。
+  // 用 Promise 队列串行执行，避免 CONNECT/DATA/CLOSE 并发修改 socket 状态。
+  webSocket.addEventListener('message', (event) => {
+    messageQueue = messageQueue.then(async () => {
+      if (isClosed) return;
       const data = event.data;
 
       if (typeof data === 'string') {
         if (data.startsWith('CONNECT:')) {
+          if (connectStarted) throw new Error('Duplicate CONNECT is not allowed');
           const sep = data.indexOf('|', 8);
-          await connectToRemote(
-            data.substring(8, sep),
-            data.substring(sep + 1)
-          );
-        }
-        else if (data.startsWith('DATA:')) {
-          if (remoteWriter) {
-            await remoteWriter.write(encoder.encode(data.substring(5)));
-          }
-        }
-        else if (data === 'CLOSE') {
+          if (sep < 0) throw new Error('Malformed CONNECT frame');
+          connectStarted = true;
+          await connectToRemote(data.substring(8, sep), data.substring(sep + 1));
+        } else if (data.startsWith('DATA:')) {
+          if (!remoteWriter) throw new Error('DATA received before CONNECTED');
+          const payload = encoder.encode(data.substring(5));
+          upBytes += payload.byteLength;
+          await remoteWriter.write(payload);
+        } else if (data === 'CLOSE') {
           cleanup();
         }
-      }
-      else if (data instanceof ArrayBuffer && remoteWriter) {
+      } else if (data instanceof ArrayBuffer) {
+        if (!remoteWriter) throw new Error('Binary data received before CONNECTED');
         upBytes += data.byteLength;
         await remoteWriter.write(new Uint8Array(data));
       }
-    } catch (err) {
-      // 写远端失败 = Worker↔目标 的 socket 在中流被掐：打印目标、已传字节数
-      // 与完整错误，这是「Network connection lost」类断连的唯一观测点
-      console.log(`[ECH] WRITE FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\n')[0] || ''}`);
-      try { webSocket.send('ERROR:' + err.message); } catch {}
+    }).catch((err) => {
+      console.log(`[ECH] SESSION FAIL ${curTarget} up=${upBytes} down=${downBytes} err=${err?.message || err} stack=${err?.stack?.split('\\n')[0] || ''}`);
+      try {
+        if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:' + (err?.message || 'Tunnel error'));
+      } catch {}
       cleanup();
-    }
+    });
   });
 
   webSocket.addEventListener('close', cleanup);
