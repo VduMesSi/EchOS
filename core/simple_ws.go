@@ -493,26 +493,28 @@ func probeSimpleProtocol() bool {
 	}
 	defer ws.Close()
 
-	// 探测目标特意避开 Cloudflare 自家网段：Worker 的 connect() 不允许连回 CF，
-	// 拿 1.1.1.1 去探会稳定收到 ERROR，白白误导判断。
-	// 超时给足 10s：ECH 查询 + TLS 握手 + WS 升级可能就要好几秒，
-	// 之前 4s 在 DoH 刚恢复/链路慢时不够，探测误判成 smux → simple 服务端黑洞。
+	// Worker v2 首先要求应用层认证，不再使用 Sec-WebSocket-Protocol。
+	_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := ws.WriteMessage(websocket.TextMessage, []byte("AUTH:"+token)); err != nil {
+		return false
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	mt, data, err := ws.ReadMessage()
+	if err != nil || mt != websocket.TextMessage || string(data) != "AUTHENTICATED" {
+		return false
+	}
+
+	// 目标可能因 ALLOWED_TARGETS 被拒绝；收到 CONNECTED 或 ERROR 都证明
+	// 对端理解 v2 简易代理协议，而不是等待 smux 帧。
 	_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := ws.WriteMessage(websocket.TextMessage, []byte("CONNECT:8.8.8.8:53|")); err != nil {
 		return false
 	}
-
 	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
-	mt, data, err := ws.ReadMessage()
-	if err != nil {
-		// 没有任何回应 —— x-tunnel 服务端就是这个反应，它在等 smux 帧
-		return false
-	}
-	if mt != websocket.TextMessage {
+	mt, data, err = ws.ReadMessage()
+	if err != nil || mt != websocket.TextMessage {
 		return false
 	}
 	text := string(data)
-	// CONNECTED 固然是肯定答复，ERROR: 同样说明服务端读懂了 CONNECT 指令，
-	// 只是那个目标它连不上而已 —— 两者都足以判定这是简易 WebSocket 代理。
 	return text == "CONNECTED" || strings.HasPrefix(text, "ERROR:")
 }
