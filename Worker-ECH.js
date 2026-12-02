@@ -159,7 +159,7 @@ async function handleSession(webSocket) {
 
   const connectToRemote = async (targetAddr, firstFrameData) => {
     curTarget = targetAddr;
-    console.log(`[ECH] CONNECT ${targetAddr} first=${firstFrameData ? firstFrameData.length : 0}B`);
+    console.log(`[ECH] CONNECT ${targetAddr} first=${firstFrameData ? firstFrameData.byteLength : 0}B`);
     const { host, port } = parseAddress(targetAddr);
     const attempts = [null, ...CF_FALLBACK_IPS];
 
@@ -178,7 +178,7 @@ async function handleSession(webSocket) {
 
         // 发送首帧数据
         if (firstFrameData) {
-          await withTimeout(remoteWriter.write(encoder.encode(firstFrameData)), WRITE_TIMEOUT_MS, 'Initial remote write timeout');
+          await withTimeout(remoteWriter.write(firstFrameData), WRITE_TIMEOUT_MS, 'Initial remote write timeout');
         }
 
         webSocket.send('CONNECTED');
@@ -205,7 +205,8 @@ async function handleSession(webSocket) {
   // 用 Promise 队列串行执行，避免 CONNECT/DATA/CLOSE 并发修改 socket 状态。
   webSocket.addEventListener('message', (event) => {
     const data = event.data;
-    const messageBytes = typeof data === 'string' ? encoder.encode(data).byteLength : data instanceof ArrayBuffer ? data.byteLength : 0;
+    const encodedData = typeof data === 'string' ? encoder.encode(data) : null;
+    const messageBytes = encodedData ? encodedData.byteLength : data instanceof ArrayBuffer ? data.byteLength : 0;
     pendingMessageBytes += messageBytes;
     if (pendingMessageBytes > MAX_PENDING_WS_BYTES) {
       console.log(`[ECH] WS INPUT BACKLOG ${curTarget} pending=${pendingMessageBytes}`);
@@ -223,10 +224,11 @@ async function handleSession(webSocket) {
           const sep = data.indexOf('|', 8);
           if (sep < 0) throw new Error('Malformed CONNECT frame');
           connectStarted = true;
-          await connectToRemote(data.substring(8, sep), data.substring(sep + 1));
+          const firstFrameOffset = encoder.encode(data.substring(0, sep + 1)).byteLength;
+          await connectToRemote(data.substring(8, sep), encodedData.subarray(firstFrameOffset));
         } else if (data.startsWith('DATA:')) {
           if (!remoteWriter) throw new Error('DATA received before CONNECTED');
-          const payload = encoder.encode(data.substring(5));
+          const payload = encodedData.subarray(5);
           upBytes += payload.byteLength;
           await withTimeout(remoteWriter.write(payload), WRITE_TIMEOUT_MS, 'Remote write timeout');
         } else if (data === 'CLOSE') {
