@@ -4,13 +4,13 @@ package main
 
 import "errors"
 
-// Linux builds intentionally expose Proxy mode only. These symbols satisfy
-// shared code paths that are compiled on every platform; tunMode is immutable
-// false in this file and no TUN-related CLI flags are registered.
+// Linux builds intentionally expose Proxy mode only. The shared entry point
+// retains compile-time references to the Darwin TUN path, but Linux never
+// registers TUN flags and tunMode is permanently disabled.
 var (
-	tunMode  = false
-	tunName  = ""
-	tunMTU   = 0
+	tunMode = false
+	tunName = ""
+	tunMTU  = 0
 )
 
 type TunConfig struct {
@@ -28,3 +28,5 @@ func stopTun() {}
 func EnsureEdgeHostRoutes([]string) {}
 
 func detectPhysIfaceIndexAPI() int { return -1 }
+
+func SeedTunSelfPrefixes() {}
