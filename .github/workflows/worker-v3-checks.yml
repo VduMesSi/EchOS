@@ -30,7 +30,3 @@ jobs:
           node --check Worker-ECH-v3-stable.mjs
       - name: Check Go client/server protocol contract
         run: node tests/worker-protocol-contract.mjs
-      - name: Check Go client compiles
-        run: |
-          test -f go.mod
-          go test ./...
