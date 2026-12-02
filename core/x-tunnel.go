@@ -2359,7 +2359,7 @@ func (p *ECHPool) dialAndServe(idx int, ip string) {
 		if tunMode {
 			ensurePhysIfaceIndex()
 		}
-		wsConn, err := p.dialWebSocketWithECH(p.wsServerAddr, 3, ip, p.clientID, chID)
+		wsConn, err := p.dialWebSocketWithECH(p.wsServerAddr, 3, ip, p.clientID, chID, true)
 		if err != nil {
 			log.Printf("[客户端] 通道 %d (IP:%s) 连接失败: %v", chID, ipLabel, err)
 			time.Sleep(3 * time.Second)
@@ -2825,7 +2825,7 @@ func ensurePhysIfaceIndex() {
 	}
 }
 
-func (p *ECHPool) dialWebSocketWithECH(addr string, retries int, ip string, clientID string, channelID int) (*websocket.Conn, error) {
+func (p *ECHPool) dialWebSocketWithECH(addr string, retries int, ip string, clientID string, channelID int, useTokenSubprotocol bool) (*websocket.Conn, error) {
 	u, err := url.Parse(addr)
 	if err != nil {
 		return nil, err
@@ -2852,7 +2852,9 @@ func (p *ECHPool) dialWebSocketWithECH(addr string, retries int, ip string, clie
 			ReadBufferSize:   cfg.ReadBuf,
 			WriteBufferSize:  cfg.ReadBuf,
 		}
-		if token != "" {
+		// Simple Worker protocol authenticates with its first application frame;
+		// avoid sending the token in Sec-WebSocket-Protocol where it is echoed.
+		if token != "" && useTokenSubprotocol {
 			dialer.Subprotocols = []string{token}
 		}
 		// 自定义 dialer：WebSocket 控制连接必须绕过 TUN。
