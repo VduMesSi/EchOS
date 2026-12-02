@@ -53,7 +53,7 @@
 | 监听端口 | SOCKS5 端口，HTTP 自动 +1 | `30000` |
 | 优选IP(域名) | Cloudflare 优选 IP，逗号分隔 | `104.16.158.132` |
 | ECH域名 / DOH服务器 | 内置常用选项，直接选即可 | |
-| TOKEN | 可选，与服务端 `TOKEN` 环境变量一致 | |
+| TOKEN | 必填，与 Worker 的 `TOKEN` secret 完全一致 | |
 
 ---
 
@@ -67,6 +67,7 @@
 npm install -g wrangler
 wrangler login
 TOKEN=你的密钥 ./deploy-worker.sh
+# Worker 必须配置非空 TOKEN；未配置时会拒绝连接（503），不会开放匿名代理
 ```
 
 部署后得到 `https://<你的名称>.workers.dev` 地址，填进客户端「服务地址」。
