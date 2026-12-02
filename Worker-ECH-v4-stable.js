@@ -35,7 +35,7 @@ function normalizeIPv6(host) {
 // returned address, then dial the selected IP to prevent a second DNS lookup
 // from rebinding the target between validation and connect().
 const DEFAULT_ALLOWED_PORTS = '80,443';
-let allowedPortsCache = { source: undefined, ports: new Set() };
+let allowedPortsCache = { source: Symbol('unset'), ports: new Set() };
 
 function parseAllowedPorts(source) {
   const value = typeof source === 'string' && source.trim()
@@ -104,20 +104,26 @@ function ipv6ToBigInt(input) {
   }
   return groups.reduce((acc, part) => (acc << 16n) | BigInt(parseInt(part, 16)), 0n);
 }
+function inIPv6Range(value, network, prefix) {
+  const base = ipv6ToBigInt(network);
+  if (base === null) return false;
+  const bits = BigInt(prefix);
+  const mask = ((1n << bits) - 1n) << (128n - bits);
+  return (value & mask) === (base & mask);
+}
 function isPublicIPv6(ip) {
   const value = ipv6ToBigInt(ip);
   if (value === null) return false;
-  // Only global-unicast 2000::/3 is accepted. Explicitly exclude special,
-  // transition and documentation allocations within that aggregate.
-  if ((value >> 125n) !== 1n) return false;
-  const prefix = (value >> 112n);
-  if (prefix === 0x2001n) {
-    const second = Number((value >> 96n) & 0xffffn);
-    if (second <= 0x01ff) return false; // IETF special-purpose 2001::/23
-  }
-  if ((value >> 112n) === 0x2002n) return false; // 6to4
-  if ((value >> 108n) === 0x3ffn) return false; // documentation 3fff::/20
-  return true;
+  // Accept only global-unicast space, then exclude special-purpose,
+  // transition, private, link-local, multicast and documentation ranges.
+  if (!inIPv6Range(value, '2000::', 3)) return false;
+  const blocked = [
+    ['2001::', 23],       // IETF special-purpose assignments
+    ['2001:db8::', 32],   // documentation
+    ['2002::', 16],       // 6to4
+    ['3fff::', 20],       // documentation
+  ];
+  return !blocked.some(([network, prefix]) => inIPv6Range(value, network, prefix));
 }
 function isIPAddress(host) {
   return host.includes(':') || ipv4ToNumber(host) !== null;
