@@ -4,6 +4,7 @@ const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const WS_DRAIN_TIMEOUT_MS = 30000;
 const TCP_CONNECT_TIMEOUT_MS = 10000;
 const TCP_WRITE_TIMEOUT_MS = 10000;
+const MAX_PENDING_CLIENT_BYTES = 4 * 1024 * 1024;
 const CF_FALLBACK_IPS = ['ProxyIP.CMLiussss.net'];// cm维护
 
 // 环境变量 TOKEN 必须配置为非空值；不提供匿名代理。
@@ -64,6 +65,7 @@ async function handleSession(webSocket) {
   let isClosed = false;
   let connectStarted = false;
   let messageQueue = Promise.resolve();
+  let pendingClientBytes = 0;
   // ===== 诊断计数（2026-11-22 排查 ZCode 中流断连）：tail 时定位死因用 =====
   let curTarget = '';
   let upBytes = 0;   // 客户端 → 目标（已写入远端 socket 的字节）
@@ -207,9 +209,19 @@ async function handleSession(webSocket) {
   // WebSocket message 事件可能在前一个 async handler 尚未完成时再次触发。
   // 用 Promise 队列串行执行，避免 CONNECT/DATA/CLOSE 并发修改 socket 状态。
   webSocket.addEventListener('message', (event) => {
+    const incoming = event.data;
+    const incomingBytes = typeof incoming === 'string'
+      ? encoder.encode(incoming).byteLength
+      : incoming instanceof ArrayBuffer ? incoming.byteLength : 0;
+    pendingClientBytes += incomingBytes;
+    if (pendingClientBytes > MAX_PENDING_CLIENT_BYTES) {
+      console.log(`[ECH] CLIENT BACKLOG LIMIT ${curTarget} pending=${pendingClientBytes}`);
+      cleanup();
+      return;
+    }
     messageQueue = messageQueue.then(async () => {
       if (isClosed) return;
-      const data = event.data;
+      const data = incoming;
 
       if (typeof data === 'string') {
         if (data.startsWith('CONNECT:')) {
@@ -237,6 +249,8 @@ async function handleSession(webSocket) {
         if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:' + (err?.message || 'Tunnel error'));
       } catch {}
       cleanup();
+    }).finally(() => {
+      pendingClientBytes = Math.max(0, pendingClientBytes - incomingBytes);
     });
   });
 
