@@ -1,11 +1,6 @@
 services:
   echos:
     image: echos:local
-    build:
-      context: .
-      dockerfile: Dockerfile
-      platforms:
-        - linux/amd64
     container_name: echos
     network_mode: host
     restart: unless-stopped
