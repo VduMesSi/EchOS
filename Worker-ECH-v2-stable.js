@@ -77,6 +77,9 @@ export default {
       if (!token || !token.trim()) {
         return new Response('Worker TOKEN is not configured', { status: 503 });
       }
+      if (token.length > MAX_CONTROL_FRAME_CHARS - 5) {
+        return new Response('Worker TOKEN exceeds the authentication frame limit', { status: 503 });
+      }
       const upgradeHeader = request.headers.get('Upgrade');
       
       if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
@@ -226,13 +229,23 @@ async function handleSession(webSocket, token, env, rules) {
 
     for (let i = 0; i < attempts.length; i++) {
       try {
-        remoteSocket = connect({ hostname: attempts[i] || host, port });
+        try {
+          remoteSocket = connect({ hostname: attempts[i] || host, port });
+        } catch (dialErr) {
+          const error = new Error('Remote connect failed');
+          error.code = 'CONNECT_FAILED';
+          error.cause = dialErr;
+          throw error;
+        }
         if (remoteSocket.opened) {
           try {
             await withTimeout(remoteSocket.opened, CONNECT_TIMEOUT_MS, 'Remote connect timeout', 'CONNECT_TIMEOUT');
           } catch (openErr) {
-            if (!openErr.code) openErr.code = 'CONNECT_FAILED';
-            throw openErr;
+            if (openErr.code === 'CONNECT_TIMEOUT') throw openErr;
+            const error = new Error('Remote connect failed');
+            error.code = 'CONNECT_FAILED';
+            error.cause = openErr;
+            throw error;
           }
         }
 
