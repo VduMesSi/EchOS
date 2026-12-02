@@ -61,8 +61,9 @@ type simpleWSConn struct {
 	readMu  sync.Mutex
 	writeMu sync.Mutex
 
-	closed   atomic.Bool
-	closeErr error
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 
 	stopPing chan struct{}
 }
@@ -119,16 +120,18 @@ func (c *simpleWSConn) Write(p []byte) (int, error) {
 }
 
 func (c *simpleWSConn) Close() error {
-	if !c.closed.CompareAndSwap(false, true) {
-		return c.closeErr
-	}
-	if c.stopPing != nil {
-		close(c.stopPing)
-	}
-	c.writeMu.Lock()
-	_ = c.ws.WriteMessage(websocket.TextMessage, []byte("CLOSE"))
-	c.writeMu.Unlock()
-	c.closeErr = c.ws.Close()
+	// sync.Once makes concurrent Close callers wait for the first close operation
+	// to finish before reading closeErr.
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		if c.stopPing != nil {
+			close(c.stopPing)
+		}
+		c.writeMu.Lock()
+		_ = c.ws.WriteMessage(websocket.TextMessage, []byte("CLOSE"))
+		c.writeMu.Unlock()
+		c.closeErr = c.ws.Close()
+	})
 	return c.closeErr
 }
 

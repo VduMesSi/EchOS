@@ -186,27 +186,47 @@ func dialViaTunnel(target string) (*outbound, error) {
 // 错误文本自带方向（net.OpError 含 read/write 与地址），nil 表示干净 EOF。
 // x-tunnel.go 的三处本地代理调用点不消费返回值，行为与原来完全一致。
 func relayOutbound(c net.Conn, ob *outbound) (up, down int64, upErr, downErr error) {
-	done := make(chan struct{}, 2)
-	// 转发缓冲放大到 256KB：io.Copy 默认 32KB，大流量下系统调用太频繁，
-	// 放大后一次搬更多字节，吞吐更稳（与 WS 读写缓冲 256KB 对齐）。
+	done := make(chan int, 2)
+	// 保留 256KB 缓冲，避免改变现有吞吐特性。
 	go func() {
 		up, upErr = io.CopyBuffer(ob.rw, c, make([]byte, 256*1024))
 		if relayDiag {
 			log.Printf("[诊断] 上行结束 up=%d err=%v", up, upErr)
 		}
-		done <- struct{}{}
+		done <- 1
 	}()
 	go func() {
 		down, downErr = io.CopyBuffer(c, ob.rw, make([]byte, 256*1024))
 		if relayDiag {
 			log.Printf("[诊断] 下行结束 down=%d err=%v", down, downErr)
 		}
-		done <- struct{}{}
+		done <- 2
 	}()
-	<-done
+
+	// 正常 EOF 时只关闭对应方向的写半边，保留反向读取，支持 TCP half-close。
+	// 非 EOF 错误则关闭双方，避免另一方向永久阻塞。
+	for completed := 0; completed < 2; completed++ {
+		direction := <-done
+		if direction == 1 {
+			if cw, ok := ob.rw.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+			if upErr != nil {
+				_ = ob.rw.Close()
+				_ = c.Close()
+			}
+		} else {
+			if cw, ok := c.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+			if downErr != nil {
+				_ = ob.rw.Close()
+				_ = c.Close()
+			}
+		}
+	}
 	_ = ob.rw.Close()
 	_ = c.Close()
-	<-done
 	return
 }
 
