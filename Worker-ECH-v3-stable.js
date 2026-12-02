@@ -8,7 +8,7 @@ const CONNECT_TIMEOUT_MS = 15000;
 const AUTH_TIMEOUT_MS = 5000;
 const WRITE_TIMEOUT_MS = 30000;
 const MAX_PENDING_WS_BYTES = 4 * 1024 * 1024;
-const MAX_CONTROL_FRAME_CHARS = 512;
+const MAX_CONTROL_FRAME_BYTES = 512;
 const CF_FALLBACK_HOSTS = Object.freeze(['ProxyIP.CMLiussss.net']); // cm维护
 const AUTH_PREFIX = 'AUTH:';
 const CONNECT_PREFIX = 'CONNECT:';
@@ -104,10 +104,10 @@ export default {
   async fetch(request, env, ctx) {
     try {
       const token = typeof env.TOKEN === 'string' ? env.TOKEN.trim() : '';
-      if (!token || !token.trim()) {
+      if (!token) {
         return new Response('Worker TOKEN is not configured', { status: 503 });
       }
-      if (encoder.encode(token).byteLength + AUTH_PREFIX.length > MAX_CONTROL_FRAME_CHARS) {
+      if (encoder.encode(token).byteLength + AUTH_PREFIX.length > MAX_CONTROL_FRAME_BYTES) {
         return new Response('Worker TOKEN exceeds the authentication frame limit', { status: 503 });
       }
       const upgradeHeader = request.headers.get('Upgrade');
@@ -208,7 +208,8 @@ async function handleSession(webSocket, token, env, rules) {
       }
     }
 
-    if (!isClosed) {      if (remoteReader) {
+    if (!isClosed) {
+      if (remoteReader) {
         debugLog(debug, `[ECH] REMOTE EOF ${curTarget} up=${upBytes} down=${downBytes}`);
       }
       try { webSocket.send('CLOSE'); } catch {}
@@ -314,7 +315,7 @@ async function handleSession(webSocket, token, env, rules) {
     }
     const encodedData = typeof data === 'string' ? encoder.encode(data) : null;
     const messageBytes = encodedData ? encodedData.byteLength : data.byteLength;
-    if (encodedData && messageBytes > MAX_CONTROL_FRAME_CHARS) {
+    if (encodedData && messageBytes > MAX_CONTROL_FRAME_BYTES) {
       debugLog(debug, '[ECH] REJECT oversized control frame');
       try {
         if (webSocket.readyState === WS_READY_STATE_OPEN) webSocket.send('ERROR:FRAME_TOO_LARGE');
